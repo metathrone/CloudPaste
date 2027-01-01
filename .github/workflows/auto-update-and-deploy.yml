@@ -2,15 +2,8 @@ name: Auto Sync & Deploy to Cloudflare Workers
 
 on:
   schedule:
-    - cron: '0 4 * * *'  # 每天 UTC 04:00 (北京时间 12:00) 自动检查上游更新
+    - cron: '0 4 * * 3'  # 每周三 UTC 04:00 (北京时间 12:00) 自动检查上游更新
   workflow_dispatch:     # 支持手动一键触发更新与部署
-  push:
-    branches:
-      - main
-    paths:
-      - 'frontend/**'
-      - 'backend/**'
-      - '.github/workflows/auto-update-and-deploy.yml'
 
 permissions:
   contents: write
@@ -132,6 +125,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           echo "部署 Worker 及静态资源..."
+          SECRET_LIST_OUTPUT=$(npx wrangler secret list --name cloudpaste-spa 2>&1 || true)
+          if echo "$SECRET_LIST_OUTPUT" | grep -q "ENCRYPTION_SECRET"; then
+            echo "✅ Worker 已存在 ENCRYPTION_SECRET（Secret），保持不变"
+            sed -i -E '/^ENCRYPTION_SECRET[[:space:]]*=/d' wrangler.spa.toml
+          fi
           npx wrangler deploy --config wrangler.spa.toml
 
       - name: 🎉 部署完成提示
