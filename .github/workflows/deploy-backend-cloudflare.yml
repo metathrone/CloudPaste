@@ -147,6 +147,8 @@ jobs:
           set -e
           if echo "$SECRET_LIST_OUTPUT" | grep -q "ENCRYPTION_SECRET"; then
             echo "✅ Worker 已存在 ENCRYPTION_SECRET（Secret），保持不变"
+            # 移除 [vars] 中的同名占位变量，避免与远程 Secret 冲突（code 10053）
+            sed -i -E '/^ENCRYPTION_SECRET[[:space:]]*=/d' wrangler.toml
             exit 0
           fi
 

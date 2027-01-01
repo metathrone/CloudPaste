@@ -42,23 +42,18 @@ export const JobWorkflow = isCloudflareWorkers
 // ============ Cloudflare Workers 环境导出 ============
 // 默认导出 fetch，只在 Workers 环境下由 Cloudflare 调用；
 // 在 Node 环境下不会被使用
-let dbInitPromise = null;
+let dbInitialized = false;
 
 async function ensureDbReadyOnce(env) {
-  if (dbInitPromise) return dbInitPromise;
+  if (dbInitialized) return;
   if (!env?.DB) {
     throw new Error("DB 未绑定，请在 Cloudflare 绑定中配置 D1 数据库");
   }
 
-  dbInitPromise = ensureDatabaseReady({ db: env.DB, env });
-  try {
-    await dbInitPromise;
-  } catch (error) {
-    // 初始化失败时允许后续请求重试，避免一次失败后永久跳过
-    dbInitPromise = null;
-    throw error;
-  }
-  return dbInitPromise;
+  // 不在模块作用域缓存未完成的 Promise：
+  // Cloudflare Workers 禁止跨请求共享/等待同一 I/O Promise（会触发 handle_cross_request_promise_resolution）
+  await ensureDatabaseReady({ db: env.DB, env });
+  dbInitialized = true;
 }
 
 export default {
@@ -74,7 +69,10 @@ export default {
         ENCRYPTION_SECRET: env.ENCRYPTION_SECRET,
       };
 
-      await ensureDbReadyOnce(env);
+      const pathname = new URL(request.url).pathname;
+      if (!(request.method === "GET" && pathname === "/api/health")) {
+        await ensureDbReadyOnce(env);
+      }
 
       return app.fetch(request, bindings, ctx);
     } catch (error) {
