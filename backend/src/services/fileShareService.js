@@ -1,5 +1,6 @@
 import { ApiStatus, UserType } from "../constants/index.js";
-import { ValidationError, NotFoundError, DriverError } from "../http/errors.js";
+import { ValidationError, NotFoundError, DriverError, AuthorizationError } from "../http/errors.js";
+import { assertSafeExternalUrl, safeFetch } from "../security/helpers/ssrfGuard.js";
 import { ShareRecordService } from "./share/ShareRecordService.js";
 import { StorageQuotaGuard } from "../storage/usage/StorageQuotaGuard.js";
 
@@ -127,7 +128,8 @@ export class FileShareService {
           allowedConfigIdsSet = new Set(allowedIds);
         }
       } catch (error) {
-        console.warn("加载存储 ACL 失败，将回退到仅基于 is_public 的存储配置选择：", error);
+        console.error("加载存储 ACL 失败，拒绝扩大存储配置选择范围：", error);
+        throw new AuthorizationError("无法验证存储访问权限");
       }
     }
 
@@ -509,19 +511,19 @@ export class FileShareService {
   async validateUrlMetadata(url) {
     let metadata = null;
     try {
-      const parsedUrl = new URL(url);
-      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-        throw new ValidationError("仅支持 HTTP/HTTPS URL");
-      }
+      const parsedUrl = assertSafeExternalUrl(url);
       let response; let method = "HEAD"; let corsSupported = false;
       try {
-        response = await fetch(url, { method: "HEAD" });
+        response = await safeFetch(parsedUrl.toString(), { method: "HEAD" });
         corsSupported = response.ok;
         if (!response.ok) {
           throw new DriverError("HEAD 请求失败", { details: { status: response.status } });
         }
-      } catch {
-        response = await fetch(url, { method: "GET" });
+      } catch (headErr) {
+        if (headErr instanceof ValidationError) {
+          throw headErr;
+        }
+        response = await safeFetch(parsedUrl.toString(), { method: "GET" });
         method = "GET";
         corsSupported = response.ok;
       }
@@ -541,6 +543,9 @@ export class FileShareService {
       metadata = { url, filename, contentType, size: contentLength ? parseInt(contentLength, 10) : null, lastModified, method, corsSupported };
       return metadata;
     } catch (error) {
+      if (error instanceof ValidationError) {
+        throw error;
+      }
       if (error instanceof TypeError && error.message.includes("Invalid URL")) {
         throw new ValidationError("无效的 URL 格式");
       }
@@ -554,11 +559,8 @@ export class FileShareService {
     }
   }
   async proxyUrlContent(url) {
-    const parsedUrl = new URL(url);
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-      throw new ValidationError("仅支持 HTTP/HTTPS URL");
-    }
-    return await fetch(url);
+    const parsedUrl = assertSafeExternalUrl(url);
+    return await safeFetch(parsedUrl.toString());
   }
 }
 

@@ -541,12 +541,11 @@ export async function listActiveUploadSessions(db, params) {
     if (!normalized.startsWith("/")) {
       normalized = `/${normalized}`;
     }
-    // 转义 LIKE 通配符，避免路径中出现 %/_ 时扩大匹配范围
-    const escaped = normalized.replace(/[%_]/g, "\\$&");
-    const likePrefix = `${escaped}%`;
-    // 使用单字符转义符（反斜杠），符合 SQLite/D1 对 ESCAPE 的约束
-    sqlParts.push("AND fs_path LIKE ? ESCAPE '\\'");
-    values.push(likePrefix);
+    // 使用字典序区间替代 LIKE，避免 D1 深层路径触发 "LIKE or GLOB pattern too complex"，同时规避 %/_ 通配符误匹配
+    const dirLower = `${normalized}/`;
+    const dirUpper = `${normalized}0`;
+    sqlParts.push("AND (fs_path = ? OR (fs_path >= ? AND fs_path < ?))");
+    values.push(normalized, dirLower, dirUpper);
   }
 
   // 过滤掉已过期的会话（如果 expires_at 有值）

@@ -40,6 +40,14 @@ function buildTrigramMatchQuery(raw) {
   return `"${escaped}"`;
 }
 
+export function computePathPrefixRange(dirPath) {
+  const raw = String(dirPath || "/");
+  const lower = raw.endsWith("/") ? raw : `${raw}/`;
+  // ASCII '/' is 0x2F and '0' is 0x30, so [lower, upper) matches exactly all paths starting with lower.
+  const upper = `${lower.slice(0, -1)}0`;
+  return { lower, upper };
+}
+
 export class FsSearchIndexStore {
   /**
    * @param {any} db D1Database / SQLiteAdapter
@@ -94,7 +102,8 @@ export class FsSearchIndexStore {
 
     // SQLite substr 是 1-based；这里取 parent 后面的相对路径
     const startPos = parent.length + 1;
-    const likePrefix = `${parent}%`;
+    // 使用字典序区间替代 LIKE，避免 D1 对深层路径触发 "LIKE or GLOB pattern too complex"（Issue #214）
+    const { lower, upper } = computePathPrefixRange(parent);
 
     const sql = `
       WITH scoped AS (
@@ -105,7 +114,7 @@ export class FsSearchIndexStore {
           modified_ms,
           substr(fs_path, ?) AS rel
         FROM ${DbTables.FS_SEARCH_INDEX_ENTRIES}
-        WHERE mount_id = ? AND fs_path LIKE ?
+        WHERE mount_id = ? AND fs_path >= ? AND fs_path < ?
       )
       SELECT
         (? || substr(rel, 1, instr(rel, '/'))) AS dir_path,
@@ -117,7 +126,7 @@ export class FsSearchIndexStore {
       GROUP BY dir_path
     `;
 
-    const resp = await this.db.prepare(sql).bind(startPos, id, likePrefix, parent).all();
+    const resp = await this.db.prepare(sql).bind(startPos, id, lower, upper, parent).all();
     return Array.isArray(resp?.results) ? resp.results : [];
   }
 
@@ -418,12 +427,12 @@ export class FsSearchIndexStore {
     const id = mountId ? String(mountId) : "";
     const prefix = dirPath ? String(dirPath) : "";
     if (!id || !prefix) return;
-    const like = prefix.endsWith("/") ? `${prefix}%` : `${prefix}/%`;
+    const { lower, upper } = computePathPrefixRange(prefix);
     await this.db
       .prepare(
-        `DELETE FROM ${DbTables.FS_SEARCH_INDEX_ENTRIES} WHERE mount_id = ? AND (fs_path = ? OR fs_path LIKE ?)`,
+        `DELETE FROM ${DbTables.FS_SEARCH_INDEX_ENTRIES} WHERE mount_id = ? AND (fs_path = ? OR (fs_path >= ? AND fs_path < ?))`,
       )
-      .bind(id, prefix, like)
+      .bind(id, prefix, lower, upper)
       .run();
   }
 
@@ -436,12 +445,12 @@ export class FsSearchIndexStore {
   async cleanupPrefixByRunId(mountId, dirPath, indexRunId) {
     if (!mountId || !dirPath || !indexRunId) return;
     const prefix = String(dirPath);
-    const like = prefix.endsWith("/") ? `${prefix}%` : `${prefix}/%`;
+    const { lower, upper } = computePathPrefixRange(prefix);
     await this.db
       .prepare(
-        `DELETE FROM ${DbTables.FS_SEARCH_INDEX_ENTRIES} WHERE mount_id = ? AND (fs_path = ? OR fs_path LIKE ?) AND (index_run_id IS NULL OR index_run_id != ?)`,
+        `DELETE FROM ${DbTables.FS_SEARCH_INDEX_ENTRIES} WHERE mount_id = ? AND (fs_path = ? OR (fs_path >= ? AND fs_path < ?)) AND (index_run_id IS NULL OR index_run_id != ?)`,
       )
-      .bind(String(mountId), prefix, like, String(indexRunId))
+      .bind(String(mountId), prefix, lower, upper, String(indexRunId))
       .run();
   }
 
